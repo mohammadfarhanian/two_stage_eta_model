@@ -1,0 +1,30 @@
+name: quality
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e ".[dev]"
+      - run: ruff check .
+      - run: ruff format --check .
+      - name: Smoke test
+        run: |
+          python two_stage_eta_model.py train \
+            --input data/sample_routes.csv \
+            --model-dir /tmp/eta-models \
+            --output /tmp/holdout.csv \
+            --iterations 20 \
+            --folds 2
+          python two_stage_eta_model.py predict \
+            --input data/sample_routes.csv \
+            --model-dir /tmp/eta-models \
+            --output /tmp/predictions.csv
