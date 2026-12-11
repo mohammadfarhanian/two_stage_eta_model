@@ -16,7 +16,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["ruff>=0.9", "pytest>=8,<10"]
+dev = ["ruff>=0.9", "pytest>=8,<10", "matplotlib>=3.8,<4"]
 
 [tool.setuptools]
 py-modules = ["two_stage_eta_model"]
