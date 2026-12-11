@@ -8,28 +8,46 @@ The original 500-route synthetic fixture and a reproducible 1,000-route simulati
 
 ![Duration MAE comparison](reports/model_comparison.png)
 
-See the [measured results](reports/summary.md), [complete comparison CSV](reports/model_comparison.csv) and [configuration and metrics](reports/metrics.json). The plotted comparison excludes the historical route heuristic for every model. The full report includes both adjusted and unadjusted results and distance metrics.
+Duration MAE on synthetic evaluation samples (seconds; lower is better; no heuristic):
 
-In the original two experiments, linear regression achieved lower duration MAE than either CatBoost architecture. A distance correction stage is not inherently useful for ETA: upstream error can propagate and predicted distance is derived from the same input features. The two-stage approach is retained as an experiment, not advertised as the best model.
+| Model | Legacy (100 rows) | Simulation v1 (200 rows) | Fresh simulation (1,000 rows) |
+|---|---:|---:|---:|
+| Raw OSRM-like estimate | 692.34 | 354.35 | 361.70 |
+| Multiplicative correction | 172.77 | 300.75 | 276.99 |
+| Linear regression | **165.07** | **298.68** | **275.79** |
+| Single-stage CatBoost | 189.05 | 301.93 | 284.12 |
+| Two-stage CatBoost | 180.70 | 304.21 | 287.75 |
+
+On the fresh simulation, the unadjusted stack reduces MAE by 20.45% relative to the raw estimate. Linear regression reduces it by 23.75% and has the lowest MAE in all three experiments. Multiplicative correction has the lowest fresh-sample RMSE (401.84 s). These are sample rankings, not evidence of statistical significance or production superiority.
+
+A distance correction stage is not inherently useful for ETA: upstream error can propagate, and predicted distance is derived from the original features. The two-stage approach is retained as an experiment rather than presented as the preferred model.
+
+See the [benchmark summary](reports/summary.md), [comparison CSV](reports/model_comparison.csv), [residual plot](reports/prediction_errors.png) and [metrics and provenance](reports/metrics.json) for the full results, including distance metrics and heuristic variants.
 
 ## Method
 
 ```mermaid
 flowchart LR
-    A[OSRM-like estimates and coordinates] --> B[Development / holdout split]
+    A[Route dataset] --> B[Target-independent split]
     B --> C[Development rows]
-    C --> D[OOF distance predictions]
-    D --> E[Fit duration model]
-    C --> F[Fit final distance model]
     B --> G[Holdout features]
-    G --> F
-    F --> H[Predicted distance]
-    H --> I[Duration inference]
-    G --> I
-    E --> I
-    I --> J[Evaluate against holdout labels]
     B --> K[Holdout labels]
-    K --> J
+    subgraph Training
+        C --> D[OOF distance predictions]
+        D --> E[Fit duration model]
+        C --> E
+        C --> F[Fit final distance model]
+    end
+    subgraph Inference and evaluation
+        F --> H[Predict distance]
+        G --> H
+        H --> I[Predict duration]
+        G --> I
+        E --> I
+        H --> J[Evaluate distance and duration]
+        I --> J
+        K --> J
+    end
 ```
 
 - Stage 1 predicts reference route distance; stage 2 predicts reference duration using predicted distance, routing duration and endpoint coordinates.
@@ -68,7 +86,7 @@ uv run --locked python two_stage_eta_model.py predict \
   --output outputs/predictions.csv
 ```
 
-Prediction accepts six numeric fields: `osrm_duration_seconds`, `osrm_distance_meters`, `from_lat`, `from_lon`, `to_lat`, `to_lon`. Training also requires `reference_distance_meters` and `reference_duration_seconds`. An optional unique `route_leg_id` is preserved, as is input order. Invalid required values produce explicit errors.
+Use separate input and output paths; existing prediction files and model files at the requested destinations can be replaced. Prediction accepts six numeric fields: `osrm_duration_seconds`, `osrm_distance_meters`, `from_lat`, `from_lon`, `to_lat`, `to_lon`. Training also requires `reference_distance_meters` and `reference_duration_seconds`. An optional unique `route_leg_id` is preserved, as is input order. Invalid required values produce explicit errors.
 
 ## Reproduce the benchmark
 
