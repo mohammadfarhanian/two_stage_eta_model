@@ -1,0 +1,38 @@
+# ETA portfolio upgrade tracker
+
+Audit snapshot: `d06227b53e7f99f8c99d7e676163be484c1d3dbe` (main, 2026-07-15). Reviewed 2026-12-11. No remote edits made. The Phase A patch has been tested on a separate 48-row synthetic fixture; repository dataset training and local lint checks remain pending.
+
+| ID | Verified finding | Priority | Proposed change | Resources | Risk | Status | Acceptance |
+|---|---|---|---|---|---|---|---|
+| ETA-01 | Final test labels passed as early-stopping evaluation sets; split uses duration labels | Critical | Seeded target-independent split, predefined model configuration, record row positions and IDs | Existing CSV, CatBoost, sklearn | Medium: old metrics are not comparable | Patch ready; local verification pending | Holdout label perturbation leaves predictions unchanged; no holdout in fit |
+| ETA-02 | OOF excluded labels used for early stopping | Critical | Fixed iterations, train each fold only on other rows, assert complete coverage | Existing CatBoost and KFold | Medium: performance may change | Patch ready; local verification pending | Fold-label perturbation, coverage and stage-2 feature tests pass |
+| ETA-03 | No raw or simple baselines | Critical | Raw, scalar least-squares correction, linear regression, single-stage and stacked CatBoost | Existing CSV and sklearn | Medium: simple model may win | Patch ready; actual learned benchmark pending | Same 100 holdout rows, MAE/RMSE/R², raw vs final adjustment and improvement reported |
+| ETA-04 | Duplicated 10/70 m heuristic; discontinuity at 10 m; applies to duration | High | Configurable policy, boundary tests, full upstream/no-rule ablation | Existing fixture and new near-zero cases | Medium: behavior compatibility | Partial centralization in Phase A; full work pending | Compare full pipeline with/without heuristic and document motivation/limits |
+| ETA-05 | Invalid numeric rows silently removed, no full finite/range checks | High | Explicit errors, coordinate and missing/infinite validation | Malformed CSV fixtures | Medium: input contract change | Pending | Invalid inputs rejected clearly; accepted rows retain IDs/order |
+| ETA-06 | Negative targets, duplicate IDs and invalid split/fold configs incompletely checked | High | Validate targets, identifiers and CLI configuration | Small CSV fixtures | Low | Fold/split guards added; remaining pending | Invalid configuration and target tests pass |
+| ETA-07 | Random synthetic split only; no time/group/region validation | Document/defer | Explain limits, optional labeled simulation stress test | Real data unavailable | High: cannot claim generalization | Pending documentation; real-world test deferred | No real-world claims; clear OOD limitations |
+| ETA-08 | Single 11.6 KB script | Medium | Refactor focused functions/modules only when beneficial | Existing Python source | Medium: CLI regression | Pending | Existing train/predict interface works; clean organization |
+| ETA-09 | CI smoke test only, no pytest suite | High | Add focused tests and CI checks | pytest, Ruff, GitHub Actions | Low | Six Phase A tests included; CI update pending | Complete regression suite and final CI pass |
+| ETA-10 | Minimal metadata; no compatibility validation at load | High | Version schema, dataset checksum, configuration, library versions, validate loading | CatBoost CBM, metadata JSON | Medium: old artifact compatibility | Split and model params added; remaining pending | Native artifact round-trip and invalid-metadata tests |
+| ETA-11 | No uv lockfile, broad dependency ranges | High | uv lock, dev deps, clean sync, keep compatible versions | uv and package index | Low | Pending | Clean locked sync, Ruff and pytest pass |
+| ETA-12 | Legacy synthetic CSV has no generator; zero 10–70 m cases | High | Deterministic separate benchmark generator, documented assumptions | NumPy/pandas | Medium: simulation bias | Pending | Seed reproducibility and distance-range coverage tests |
+| ETA-13 | No committed measured benchmark or plots | High | Actual same-split report, plots, dataset and protocol provenance | Local CPU, plotting library | Low | Raw baseline verified; learned results pending | Report generated from actual execution; no fabricated numbers |
+| ETA-14 | Basic README with no results/comparison or architecture diagram | Medium | Concise technical README and GitHub metadata | Actual final metrics | Low | Pending | Commands verified; results and limitations accurately stated |
+| ETA-15 | No root LICENSE; README says operational data excluded | Approval required | Inspect tracked files/history and verify rights with owner | Owner authorization | High: rights cannot be inferred | No license changes; review pending | Owner explicitly approves licensing/publication decisions |
+
+## Phase A protocol
+
+Preserve the historical CSV and CLI. Use the fixed existing CatBoost configuration (300 iterations, depth 6, learning rate 0.05, MAE loss, L2 regularization 8), three OOF folds, seed 42, 80/20 split. CPU thread count is bounded at two. Do not select or tune models from this holdout; the historical dataset has already been inspected and is not a new independent real-world dataset. Historical early-stopped results are invalid as independent holdout estimates.
+
+The raw OSRM benchmark was recomputed from the GitHub CSV (blob `9d5f0aec78c60a8652d48640957dfb6bc9d07206`) on the 100 row positions selected by sklearn's seeded split. These are genuine raw baseline metrics, not fitted model results:
+
+| Target | MAE | RMSE | R² |
+|---|---:|---:|---:|
+| Distance (m) | 868.6205 | 1021.170994 | 0.9906848444 |
+| Duration (s) | 692.3424 | 824.337481 | 0.6237930240 |
+
+The Phase A comparison records before-final-adjustment and legacy-adjusted output variants. Both duration variants of the two-stage architecture still use legacy-adjusted upstream distance to preserve the historical architecture. A true fully unadjusted pipeline ablation belongs to ETA-04, not this patch. The multiplicative baseline uses a development-only least-squares scalar without intercept. OLS and CatBoost use the same original input features. No model selection was performed. The current reader still silently removes malformed numeric rows before splitting; strict validation is Phase B and must be completed before treating this as a robust input contract. Valid finite holdout label perturbations are covered by regression tests.
+
+## Verification
+
+Builder environment: CatBoost 1.2.8, NumPy 2.3.5, pandas 2.2.3, sklearn 1.8.0. Six pytest tests passed on a separate synthetic fixture. Ruff unavailable in builder; actual 500-row dataset fitting not executed in builder. Local execution, locked install, complete validation, benchmark plots, final CI and rights review remain open.

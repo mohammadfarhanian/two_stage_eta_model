@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from catboost import CatBoostRegressor
+from sklearn.linear_model import LinearRegression
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 from sklearn.model_selection import KFold, train_test_split
 
@@ -26,6 +27,7 @@ DURATION_FEATURES = [
 ]
 DISTANCE_TARGET = "reference_distance_meters"
 DURATION_TARGET = "reference_duration_seconds"
+OSRM_COLUMNS = {DISTANCE_TARGET: "osrm_distance_meters", DURATION_TARGET: "osrm_duration_seconds"}
 
 
 def read_routes(path: Path, require_targets: bool) -> pd.DataFrame:
@@ -57,17 +59,18 @@ def read_routes(path: Path, require_targets: bool) -> pd.DataFrame:
     return frame
 
 
-def make_stratify_bins(values: pd.Series) -> pd.Series | None:
-    bin_count = min(10, max(2, len(values) // 25))
-    try:
-        bins = pd.qcut(values, q=bin_count, duplicates="drop")
-    except ValueError:
-        return None
-
-    counts = bins.value_counts()
-    if len(counts) < 2 or counts.min() < 2:
-        return None
-    return bins
+def split_indices(row_count: int, test_size: float, random_seed: int) -> tuple:
+    """Split row positions without looking at features or reference targets."""
+    if not 0.05 <= test_size <= 0.5:
+        raise ValueError("test_size must be between 0.05 and 0.5")
+    if row_count < 4:
+        raise ValueError("At least four rows are required")
+    development, holdout = train_test_split(
+        np.arange(row_count), test_size=test_size, random_state=random_seed
+    )
+    if len(holdout) < 2 or len(development) < 2:
+        raise ValueError("At least two rows are required in each partition")
+    return development, holdout
 
 
 def model_parameters(iterations: int, random_seed: int) -> dict:
@@ -81,28 +84,16 @@ def model_parameters(iterations: int, random_seed: int) -> dict:
         "random_seed": random_seed,
         "verbose": False,
         "allow_writing_files": False,
+        "thread_count": 2,
     }
 
 
 def fit_model(
-    train_x: pd.DataFrame,
-    train_y: pd.Series,
-    valid_x: pd.DataFrame | None,
-    valid_y: pd.Series | None,
-    iterations: int,
-    random_seed: int,
+    train_x: pd.DataFrame, train_y: pd.Series, iterations: int, random_seed: int
 ) -> CatBoostRegressor:
+    """Fit a predefined configuration without an external evaluation set."""
     model = CatBoostRegressor(**model_parameters(iterations, random_seed))
-    if valid_x is None or valid_y is None:
-        model.fit(train_x, train_y)
-    else:
-        model.fit(
-            train_x,
-            train_y,
-            eval_set=(valid_x, valid_y),
-            use_best_model=True,
-            early_stopping_rounds=max(20, iterations // 8),
-        )
+    model.fit(train_x, train_y)
     return model
 
 
@@ -113,24 +104,27 @@ def make_oof_distance_predictions(
     iterations: int,
     random_seed: int,
 ) -> np.ndarray:
-    folds = min(folds, len(features))
-    if folds < 2:
-        raise ValueError("At least two folds are required")
+    if len(features) != len(target):
+        raise ValueError("Features and target must have the same number of rows")
+    if not 2 <= folds <= len(features) or len(features) - int(np.ceil(len(features) / folds)) < 2:
+        raise ValueError("Requested folds must leave at least two training rows per fold")
 
-    predictions = np.zeros(len(features), dtype=float)
+    predictions = np.full(len(features), np.nan)
+    coverage = np.zeros(len(features), dtype=int)
     splitter = KFold(n_splits=folds, shuffle=True, random_state=random_seed)
 
     for fold_number, (train_index, valid_index) in enumerate(splitter.split(features), start=1):
         model = fit_model(
             features.iloc[train_index],
             target.iloc[train_index],
-            features.iloc[valid_index],
-            target.iloc[valid_index],
             iterations,
             random_seed + fold_number,
         )
         predictions[valid_index] = model.predict(features.iloc[valid_index])
+        coverage[valid_index] += 1
 
+    if not np.all(coverage == 1) or not np.isfinite(predictions).all():
+        raise RuntimeError("Incomplete or invalid out-of-fold predictions")
     return predictions
 
 
@@ -151,6 +145,10 @@ def adjust_near_zero(
     return adjusted
 
 
+def legacy_adjust(predictions: np.ndarray, frame: pd.DataFrame) -> np.ndarray:
+    return adjust_near_zero(predictions, frame["osrm_distance_meters"].to_numpy(), 10.0, 70.0)
+
+
 def regression_metrics(actual: pd.Series, predicted: np.ndarray) -> dict[str, float]:
     actual_values = np.asarray(actual, dtype=float)
     predicted_values = np.asarray(predicted, dtype=float)
@@ -162,17 +160,100 @@ def regression_metrics(actual: pd.Series, predicted: np.ndarray) -> dict[str, fl
 
 
 def build_duration_features(frame: pd.DataFrame, predicted_distance: np.ndarray) -> pd.DataFrame:
-    features = frame[
-        [
-            "osrm_duration_seconds",
-            "from_lat",
-            "from_lon",
-            "to_lat",
-            "to_lon",
-        ]
-    ].copy()
+    features = frame[["osrm_duration_seconds", "from_lat", "from_lon", "to_lat", "to_lon"]].copy()
     features.insert(1, "predicted_distance_meters", predicted_distance)
     return features[DURATION_FEATURES]
+
+
+def fit_two_stage(
+    development: pd.DataFrame, folds: int, iterations: int, random_seed: int
+) -> tuple[CatBoostRegressor, CatBoostRegressor]:
+    """Train both stages using development rows only."""
+    x = development[BASE_FEATURES]
+    y = development[DISTANCE_TARGET]
+    oof_distance = make_oof_distance_predictions(x, y, folds, iterations, random_seed)
+    # Preserve the historical upstream distance heuristic for CLI compatibility.
+    duration_x = build_duration_features(development, legacy_adjust(oof_distance, development))
+    duration_model = fit_model(duration_x, development[DURATION_TARGET], iterations, random_seed)
+    distance_model = fit_model(x, y, iterations, random_seed)
+    return distance_model, duration_model
+
+
+def predict_two_stage(
+    features: pd.DataFrame, distance_model: CatBoostRegressor, duration_model: CatBoostRegressor
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return outputs before final adjustment; duration uses adjusted upstream distance."""
+    distance = distance_model.predict(features[BASE_FEATURES])
+    duration_x = build_duration_features(features, legacy_adjust(distance, features))
+    return distance, duration_model.predict(duration_x)
+
+
+def fit_baselines(development: pd.DataFrame, iterations: int, random_seed: int) -> dict:
+    """Fit the simple baselines on exactly the same development rows."""
+    baselines = {}
+    x = development[BASE_FEATURES]
+    for target, osrm in OSRM_COLUMNS.items():
+        y = development[target]
+        # Least-squares scalar with no intercept. Fit using development rows only.
+        original = development[osrm].to_numpy(dtype=float)
+        denominator = float(original @ original)
+        scale = float(original @ y.to_numpy(dtype=float) / denominator) if denominator else 0.0
+        linear = LinearRegression().fit(x, y)
+        baselines[target] = (scale, linear)
+    baselines["single_stage_duration"] = fit_model(
+        x, development[DURATION_TARGET], iterations, random_seed
+    )
+    return baselines
+
+
+def evaluate_holdout(
+    holdout: pd.DataFrame,
+    models: tuple[CatBoostRegressor, CatBoostRegressor],
+    baselines: dict,
+) -> tuple[dict, pd.DataFrame]:
+    """Perform prediction first, then read holdout labels exclusively for metrics."""
+    x = holdout[BASE_FEATURES]
+    distance, duration = predict_two_stage(x, *models)
+    adjusted_distance = legacy_adjust(distance, x)
+    adjusted_duration = legacy_adjust(duration, x)
+    metrics = {}
+    result = holdout.copy()
+    for target, osrm in OSRM_COLUMNS.items():
+        is_distance = target == DISTANCE_TARGET
+        name = "distance" if is_distance else "duration"
+        raw = x[osrm].to_numpy(dtype=float)
+        scale, linear = baselines[target]
+        candidates = {
+            "raw_osrm": raw,
+            "multiplicative": raw * scale,
+            "linear_regression": linear.predict(x),
+            "two_stage_catboost" if not is_distance else "distance_catboost": (
+                distance if is_distance else duration
+            ),
+        }
+        if not is_distance:
+            candidates["single_stage_catboost"] = baselines["single_stage_duration"].predict(x)
+        actual = holdout[target]
+        raw_mae = regression_metrics(actual, raw)["mae"]
+        comparison = {}
+        for model_name, prediction in candidates.items():
+            variants = {"before_final_adjustment": prediction}
+            if model_name != "raw_osrm":
+                variants["legacy_adjusted"] = legacy_adjust(prediction, x)
+            comparison[model_name] = {}
+            for variant, values in variants.items():
+                scores = regression_metrics(actual, values)
+                scores["mae_improvement_vs_raw_pct"] = (
+                    100 * (raw_mae - scores["mae"]) / raw_mae if raw_mae else None
+                )
+                if not is_distance:
+                    scores["mae_minutes"] = scores["mae"] / 60
+                    scores["rmse_minutes"] = scores["rmse"] / 60
+                comparison[model_name][variant] = scores
+        metrics[name] = comparison
+    result["predicted_distance_meters"] = adjusted_distance
+    result["predicted_duration_seconds"] = adjusted_duration
+    return metrics, result
 
 
 def train_pipeline(
@@ -184,90 +265,56 @@ def train_pipeline(
     folds: int,
     random_seed: int,
 ) -> dict:
+    if iterations < 10:
+        raise ValueError("iterations must be at least 10")
     routes = read_routes(input_path, require_targets=True)
-    stratify = make_stratify_bins(routes[DURATION_TARGET])
-    train_frame, test_frame = train_test_split(
-        routes,
-        test_size=test_size,
-        random_state=random_seed,
-        stratify=stratify,
-    )
-    train_frame = train_frame.reset_index(drop=True)
-    test_frame = test_frame.reset_index(drop=True)
-
-    train_distance_x = train_frame[BASE_FEATURES]
-    test_distance_x = test_frame[BASE_FEATURES]
-    train_distance_y = train_frame[DISTANCE_TARGET]
-    test_distance_y = test_frame[DISTANCE_TARGET]
-
-    oof_distance = make_oof_distance_predictions(
-        train_distance_x,
-        train_distance_y,
-        folds,
-        iterations,
-        random_seed,
-    )
-    oof_distance = adjust_near_zero(
-        oof_distance,
-        train_frame["osrm_distance_meters"].to_numpy(),
-        zero_threshold=10.0,
-        attenuation_distance=70.0,
-    )
-
-    distance_model = fit_model(
-        train_distance_x,
-        train_distance_y,
-        test_distance_x,
-        test_distance_y,
-        iterations,
-        random_seed,
-    )
-    test_distance_prediction = adjust_near_zero(
-        distance_model.predict(test_distance_x),
-        test_frame["osrm_distance_meters"].to_numpy(),
-        zero_threshold=10.0,
-        attenuation_distance=70.0,
-    )
-
-    train_duration_x = build_duration_features(train_frame, oof_distance)
-    test_duration_x = build_duration_features(test_frame, test_distance_prediction)
-    duration_model = fit_model(
-        train_duration_x,
-        train_frame[DURATION_TARGET],
-        test_duration_x,
-        test_frame[DURATION_TARGET],
-        iterations,
-        random_seed,
-    )
-    test_duration_prediction = adjust_near_zero(
-        duration_model.predict(test_duration_x),
-        test_frame["osrm_distance_meters"].to_numpy(),
-        zero_threshold=10.0,
-        attenuation_distance=70.0,
-    )
+    development_indices, holdout_indices = split_indices(len(routes), test_size, random_seed)
+    development = routes.iloc[development_indices].reset_index(drop=True)
+    models = fit_two_stage(development, folds, iterations, random_seed)
+    baselines = fit_baselines(development, iterations, random_seed)
+    # Neither the holdout features nor labels are passed to any fitting function.
+    holdout = routes.iloc[holdout_indices].reset_index(drop=True)
+    comparison, result = evaluate_holdout(holdout, models, baselines)
 
     model_dir.mkdir(parents=True, exist_ok=True)
-    distance_model.save_model(model_dir / "distance_model.cbm")
-    duration_model.save_model(model_dir / "duration_model.cbm")
+    models[0].save_model(model_dir / "distance_model.cbm")
+    models[1].save_model(model_dir / "duration_model.cbm")
 
     metrics = {
-        "rows": {"train": len(train_frame), "test": len(test_frame)},
-        "distance": regression_metrics(test_distance_y, test_distance_prediction),
-        "duration": regression_metrics(test_frame[DURATION_TARGET], test_duration_prediction),
+        "rows": {"train": len(development), "test": len(holdout)},
+        "distance": regression_metrics(
+            holdout[DISTANCE_TARGET], result["predicted_distance_meters"]
+        ),
+        "duration": regression_metrics(
+            holdout[DURATION_TARGET], result["predicted_duration_seconds"]
+        ),
+        "comparison": comparison,
+        "units": {"distance": "meters", "duration": "seconds"},
+        "protocol": "fixed_configuration_target_independent_holdout_v1",
+        "note": "Two-stage duration uses legacy-adjusted upstream distance in both variants.",
     }
+    split = {
+        "test_size": test_size,
+        "random_seed": random_seed,
+        "folds": folds,
+        "development_positions": development_indices.tolist(),
+        "holdout_positions": holdout_indices.tolist(),
+    }
+    if "route_leg_id" in routes:
+        split["development_route_ids"] = development["route_leg_id"].astype(str).tolist()
+        split["holdout_route_ids"] = holdout["route_leg_id"].astype(str).tolist()
     metadata = {
         "base_features": BASE_FEATURES,
         "duration_features": DURATION_FEATURES,
         "distance_target": DISTANCE_TARGET,
         "duration_target": DURATION_TARGET,
         "random_seed": random_seed,
+        "model_parameters": model_parameters(iterations, random_seed),
+        "split": split,
         "metrics": metrics,
     }
     (model_dir / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
 
-    result = test_frame.copy()
-    result["predicted_distance_meters"] = test_distance_prediction
-    result["predicted_duration_seconds"] = test_duration_prediction
     output_path.parent.mkdir(parents=True, exist_ok=True)
     result.to_csv(output_path, index=False)
     return metrics
@@ -275,29 +322,15 @@ def train_pipeline(
 
 def predict_routes(input_path: Path, model_dir: Path, output_path: Path) -> int:
     routes = read_routes(input_path, require_targets=False)
-
     distance_model = CatBoostRegressor()
     distance_model.load_model(model_dir / "distance_model.cbm")
     duration_model = CatBoostRegressor()
     duration_model.load_model(model_dir / "duration_model.cbm")
 
-    predicted_distance = adjust_near_zero(
-        distance_model.predict(routes[BASE_FEATURES]),
-        routes["osrm_distance_meters"].to_numpy(),
-        zero_threshold=10.0,
-        attenuation_distance=70.0,
-    )
-    duration_features = build_duration_features(routes, predicted_distance)
-    predicted_duration = adjust_near_zero(
-        duration_model.predict(duration_features),
-        routes["osrm_distance_meters"].to_numpy(),
-        zero_threshold=10.0,
-        attenuation_distance=70.0,
-    )
-
+    distance, duration = predict_two_stage(routes, distance_model, duration_model)
     result = routes.copy()
-    result["predicted_distance_meters"] = predicted_distance
-    result["predicted_duration_seconds"] = predicted_duration
+    result["predicted_distance_meters"] = legacy_adjust(distance, routes)
+    result["predicted_duration_seconds"] = legacy_adjust(duration, routes)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     result.to_csv(output_path, index=False)
     return len(result)
@@ -313,7 +346,6 @@ def build_parser() -> argparse.ArgumentParser:
         description="Train and run a two-stage CatBoost route distance and ETA model"
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
-
     train_parser = subparsers.add_parser("train", help="Train and evaluate both models")
     add_shared_arguments(train_parser)
     train_parser.add_argument(
@@ -323,7 +355,6 @@ def build_parser() -> argparse.ArgumentParser:
     train_parser.add_argument("--iterations", type=int, default=300)
     train_parser.add_argument("--folds", type=int, default=3)
     train_parser.add_argument("--random-seed", type=int, default=42)
-
     predict_parser = subparsers.add_parser("predict", help="Run inference with saved models")
     add_shared_arguments(predict_parser)
     predict_parser.add_argument("--output", type=Path, default=Path("outputs/predictions.csv"))
@@ -332,12 +363,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> None:
     args = build_parser().parse_args()
-
     if args.command == "train":
-        if not 0.05 <= args.test_size <= 0.5:
-            raise ValueError("--test-size must be between 0.05 and 0.5")
-        if args.iterations < 10:
-            raise ValueError("--iterations must be at least 10")
         metrics = train_pipeline(
             args.input,
             args.model_dir,
