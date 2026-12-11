@@ -36,3 +36,12 @@ The Phase A comparison records before-final-adjustment and legacy-adjusted outpu
 ## Verification
 
 Builder environment: CatBoost 1.2.8, NumPy 2.3.5, pandas 2.2.3, sklearn 1.8.0. Six pytest tests passed on a separate synthetic fixture. Ruff unavailable in builder; actual 500-row dataset fitting not executed in builder. Local execution, locked install, complete validation, benchmark plots, final CI and rights review remain open.
+
+
+## Phase A local verification — 2026-12-11
+
+Local Python 3.14.8 / CatBoost 1.2.10: Ruff lint and format passed; six tests passed in 3.03 s. Training and 500-row inference completed. The 100-row holdout results confirmed the raw baseline. Linear regression had the best adjusted MAE for distance (113.13 m) and duration (164.44 s), versus CatBoost distance (598.03 m) and two-stage duration (188.59 s). The two-stage architecture did not justify its complexity on this fixture. ETA-01 through ETA-03 verified locally. Full pipeline heuristic ablation remains pending; no fresh real-world validation claimed.
+
+## Phase B implementation
+
+ETA-05 and ETA-06: strict validation and CLI configuration guards implemented; local verification pending. ETA-12: separate deterministic synthetic generator and coverage tests implemented; local verification pending. ETA-07: limitations documented; real-world validation deferred. Existing sample CSV and model configuration preserved. Subsequent comparisons on the original holdout are repeated benchmarks, not new independent confirmatory evidence. No tuning from holdout results.
