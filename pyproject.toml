@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "two-stage-eta-model"
-version = "0.1.0"
+version = "0.2.0"
 description = "Two-stage CatBoost correction model for route distance and ETA"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -16,10 +16,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["ruff>=0.9"]
+dev = ["ruff>=0.9", "pytest>=8,<10"]
 
 [tool.setuptools]
 py-modules = ["two_stage_eta_model"]
+packages = ["eta_model"]
 
 [tool.ruff]
 line-length = 100

@@ -45,3 +45,12 @@ Local Python 3.14.8 / CatBoost 1.2.10: Ruff lint and format passed; six tests pa
 ## Phase B implementation
 
 ETA-05 and ETA-06: strict validation and CLI configuration guards implemented; local verification pending. ETA-12: separate deterministic synthetic generator and coverage tests implemented; local verification pending. ETA-07: limitations documented; real-world validation deferred. Existing sample CSV and model configuration preserved. Subsequent comparisons on the original holdout are repeated benchmarks, not new independent confirmatory evidence. No tuning from holdout results.
+
+
+## Phase B local verification — 2026-12-11
+
+Local Python 3.14.8: Ruff lint and format passed; 32 tests passed in 0.97 s. Generator produced 1,000 rows at seed 2027, with byte-identical repeated output. Training (800/200) and inference (1,000 rows) passed. Distance MAE: raw 997.23 m, multiplicative 788.81 m, CatBoost 959.68 m. Duration MAE: raw 354.35 s, linear 298.68 s, two-stage 310.86 s. ETA-05, ETA-06 and ETA-12 verified; ETA-07 documented, real-world validation deferred.
+
+## Phase C implementation
+
+ETA-04: legacy heuristic isolated, boundary tests and fully unadjusted stacking comparison added. ETA-08: focused package for validation, route rules and artifact contract; existing CLI retained. ETA-10: versioned metadata and validated native model loading. ETA-11: Python 3.12 reference and pytest dependency; local lock refresh and clean installation pending. All Phase C acceptance checks pending local verification. No holdout tuning, licensing changes or publication.
