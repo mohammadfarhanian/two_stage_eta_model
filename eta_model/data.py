@@ -1,5 +1,6 @@
 """CSV data contract and validation."""
 
+import csv
 from pathlib import Path
 
 import numpy as np
@@ -28,6 +29,11 @@ OSRM_COLUMNS = {DISTANCE_TARGET: "osrm_distance_meters", DURATION_TARGET: "osrm_
 
 def read_routes(path: Path, require_targets: bool) -> pd.DataFrame:
     """Reject invalid inputs explicitly; never drop or reorder records."""
+    # pandas silently renames duplicate headers, which makes feature selection ambiguous.
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        header = next(csv.reader(stream), [])
+    if len(header) != len(set(header)):
+        raise ValueError("CSV contains duplicate column names")
     try:
         frame = pd.read_csv(
             path, dtype={"route_leg_id": str}, keep_default_na=False, skip_blank_lines=False

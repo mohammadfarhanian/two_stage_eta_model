@@ -4,7 +4,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from catboost import CatBoostRegressor
+from catboost import CatBoostError, CatBoostRegressor
 from sklearn.linear_model import LinearRegression
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 from sklearn.model_selection import KFold, train_test_split
@@ -63,8 +63,15 @@ def fit_model(
     train_x: pd.DataFrame, train_y: pd.Series, iterations: int, random_seed: int
 ) -> CatBoostRegressor:
     """Fit a predefined configuration without an external evaluation set."""
+    if train_y.nunique() < 2:
+        raise ValueError(
+            f"Training target {train_y.name!r} must contain at least two distinct values"
+        )
     model = CatBoostRegressor(**model_parameters(iterations, random_seed))
-    model.fit(train_x, train_y)
+    try:
+        model.fit(train_x, train_y)
+    except CatBoostError as exc:
+        raise ValueError(f"CatBoost could not fit training target {train_y.name!r}: {exc}") from exc
     return model
 
 

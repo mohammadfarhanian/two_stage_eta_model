@@ -108,3 +108,23 @@ def test_extra_fields_rejected(tmp_path):
     path.write_text("\n".join([lines[0], *(line + ",extra" for line in lines[1:])]) + "\n")
     with pytest.raises(ValueError, match="extra fields"):
         eta.read_routes(path, True)
+
+
+def test_duplicate_column_names_rejected(tmp_path):
+    path = tmp_path / "duplicate.csv"
+    frame = generate_routes(25)
+    frame.insert(0, eta.BASE_FEATURES[0], frame[eta.BASE_FEATURES[0]], allow_duplicates=True)
+    frame.to_csv(path, index=False)
+    with pytest.raises(ValueError, match="duplicate column names"):
+        eta.read_routes(path, True)
+
+
+@pytest.mark.parametrize("target", [eta.DISTANCE_TARGET, eta.DURATION_TARGET])
+def test_constant_training_target_rejected(tmp_path, target):
+    path = tmp_path / "constant.csv"
+    frame = generate_routes(25)
+    frame[target] = 0.0
+    frame.to_csv(path, index=False)
+    with pytest.raises(ValueError, match="must contain at least two distinct values"):
+        eta.train_pipeline(path, tmp_path / "models", tmp_path / "out.csv", 0.2, 10, 3, 42)
+    assert not (tmp_path / "models").exists()
